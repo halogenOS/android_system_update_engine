@@ -262,11 +262,11 @@ int64_t HardwareAndroid::GetBuildTimestamp() const {
   return GetIntProperty<int64_t>(kPropBuildDateUTC, 0);
 }
 
-// Returns true if the device runs an userdebug build, and explicitly allows OTA
-// downgrade.
+// Returns true if the bootloader is unlocked, whatever the build type. A locked
+// bootloader keeps refusing older builds. init uses the same test for
+// ro.boot.flash.locked, but sets that property only where OEM unlock exists.
 bool HardwareAndroid::AllowDowngrade() const {
-  return GetBoolProperty("ro.ota.allow_downgrade", false) &&
-         GetBoolProperty("ro.debuggable", false);
+  return GetProperty("ro.boot.verifiedbootstate", "") == "orange";
 }
 
 bool HardwareAndroid::GetFirstActiveOmahaPingSent() const {
