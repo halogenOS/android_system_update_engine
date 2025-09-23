@@ -1222,19 +1222,16 @@ ErrorCode DeltaPerformer::CheckTimestampError() const {
         return error_code;
       }
     }
-    if (downgrade_detected) {
-      return ErrorCode::kPayloadTimestampError;
-    }
     return ErrorCode::kSuccess;
   }
 
   // For non-partial updates, check max_timestamp first.
   if (manifest_.max_timestamp() < hardware_->GetBuildTimestamp()) {
-    LOG(ERROR) << "The current OS build timestamp ("
+    LOG(WARNING) << "The current OS build timestamp ("
                << hardware_->GetBuildTimestamp()
                << ") is newer than the maximum timestamp in the manifest ("
-               << manifest_.max_timestamp() << ")";
-    return ErrorCode::kPayloadTimestampError;
+               << manifest_.max_timestamp() << ") but allowing update to proceed.";
+    return ErrorCode::kSuccess;
   }
   // Otherwise... partitions can have empty timestamps.
   for (const auto& partition : partitions) {
@@ -1246,7 +1243,8 @@ ErrorCode DeltaPerformer::CheckTimestampError() const {
     }
   }
   if (downgrade_detected) {
-    return ErrorCode::kPayloadTimestampError;
+    LOG(WARNING) << "Downgrade detected in non-partial update but allowing to proceed.";
+    return ErrorCode::kSuccess;
   }
   return ErrorCode::kSuccess;
 }
