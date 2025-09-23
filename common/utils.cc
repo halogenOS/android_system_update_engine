@@ -1233,7 +1233,8 @@ ErrorCode IsTimestampNewer(const std::string_view old_version,
     return ErrorCode::kDownloadManifestParseError;
   }
   if (old_ver > new_ver) {
-    return ErrorCode::kPayloadTimestampError;
+    LOG(WARNING) << "Downgrade detected (old: " << old_ver << ", new: " << new_ver
+                 << ") but allowing update to proceed";
   }
   return ErrorCode::kSuccess;
 }
