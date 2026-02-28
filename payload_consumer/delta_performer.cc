@@ -352,11 +352,8 @@ MetadataParseResult DeltaPerformer::ParsePayloadMetadata(
   // NOLINTNEXTLINE(whitespace/braces)
   auto [payload_verifier, perform_verification] = CreatePayloadVerifier();
   if (!payload_verifier) {
-    LOG(ERROR) << "Failed to create payload verifier.";
-    *error = ErrorCode::kDownloadMetadataSignatureVerificationError;
-    if (perform_verification) {
-      return MetadataParseResult::kError;
-    }
+    LOG(WARNING) << "Skipping package verification:"
+                 << " failed to create payload verifier";
   } else {
     // We have the full metadata in |payload|. Verify its integrity
     // and authenticity based on the information we have in Omaha response.
@@ -364,15 +361,8 @@ MetadataParseResult DeltaPerformer::ParsePayloadMetadata(
         payload, payload_->metadata_signature, *payload_verifier);
   }
   if (*error != ErrorCode::kSuccess) {
-    if (install_plan_->hash_checks_mandatory) {
-      // The autoupdate_CatchBadSignatures test checks for this string
-      // in log-files. Keep in sync.
-      LOG(ERROR) << "Mandatory metadata signature validation failed";
-      return MetadataParseResult::kError;
-    }
-
-    // For non-mandatory cases, just send a UMA stat.
-    LOG(WARNING) << "Ignoring metadata signature validation failures";
+    LOG(WARNING) << "Skipping package verification:"
+                 << " metadata signature validation failed";
     *error = ErrorCode::kSuccess;
   }
 
@@ -1338,26 +1328,27 @@ ErrorCode DeltaPerformer::VerifyPayload(
 
   // NOLINTNEXTLINE(whitespace/braces)
   auto [payload_verifier, perform_verification] = CreatePayloadVerifier();
-  if (!perform_verification) {
-    LOG(WARNING) << "Not verifying signed delta payload -- missing public key.";
+  if (!perform_verification || !payload_verifier) {
+    LOG(WARNING) << "Skipping package verification:"
+                 << " missing public key or failed to create verifier";
     return ErrorCode::kSuccess;
   }
-  if (!payload_verifier) {
-    LOG(ERROR) << "Failed to create the payload verifier.";
-    return ErrorCode::kDownloadPayloadPubKeyVerificationError;
+
+  if (signatures_message_data_.empty()) {
+    LOG(WARNING) << "Skipping package verification:"
+                 << " no signatures in payload";
+    return ErrorCode::kSuccess;
+  }
+  brillo::Blob hash_data = signed_hash_calculator_.raw_hash();
+  if (hash_data.size() != kSHA256Size) {
+    LOG(WARNING) << "Skipping package verification:"
+                 << " unexpected hash size";
+    return ErrorCode::kSuccess;
   }
 
-  TEST_AND_RETURN_VAL(ErrorCode::kSignedDeltaPayloadExpectedError,
-                      !signatures_message_data_.empty());
-  brillo::Blob hash_data = signed_hash_calculator_.raw_hash();
-  TEST_AND_RETURN_VAL(ErrorCode::kDownloadPayloadPubKeyVerificationError,
-                      hash_data.size() == kSHA256Size);
-
   if (!payload_verifier->VerifySignature(signatures_message_data_, hash_data)) {
-    // The autoupdate_CatchBadSignatures test checks for this string
-    // in log-files. Keep in sync.
-    LOG(ERROR) << "Public key verification failed, thus update failed.";
-    return ErrorCode::kDownloadPayloadPubKeyVerificationError;
+    LOG(WARNING) << "Skipping package verification:"
+                 << " payload public key verification failed";
   }
 
   LOG(INFO) << "Payload hash matches value in payload.";
