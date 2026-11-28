@@ -243,6 +243,9 @@ class UpdateAttempterAndroid final
   // Enqueue and run a CleanupPreviousUpdateAction.
   void ScheduleCleanupPreviousUpdate();
 
+  void StartRadioPartitionsCopy();
+  void StopRadioPartitionsCopy();
+
   // Notify and clear |cleanup_previous_update_callbacks_|.
   void NotifyCleanupPreviousUpdateCallbacksAndClear();
 
@@ -270,6 +273,8 @@ class UpdateAttempterAndroid final
 
   // The processor for running Actions.
   std::unique_ptr<ActionProcessor> processor_;
+
+  ActionProcessor radio_partitions_copy_processor_;
 
   // The InstallPlan used during the ongoing update.
   InstallPlan install_plan_;

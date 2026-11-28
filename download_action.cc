@@ -78,6 +78,11 @@ void DownloadAction::PerformAction() {
   if (!payload_)
     payload_ = &install_plan_.payloads[0];
 
+  if (!prefs_->Delete(kPrefsRadioPartitionsCopiedBuildAndSlot)) {
+    LOG(WARNING) << "Unable to forget the radio partitions copied to slot "
+                 << BootControlInterface::SlotName(install_plan_.target_slot)
+                 << ".";
+  }
   LOG(INFO) << "Marking new slot as unbootable";
   if (!boot_control_->MarkSlotUnbootable(install_plan_.target_slot)) {
     LOG(WARNING) << "Unable to mark new slot "

@@ -38,6 +38,7 @@
 #include <log/log_safetynet.h>
 
 #include "update_engine/aosp/cleanup_previous_update_action.h"
+#include "update_engine/aosp/copy_radio_partitions_action.h"
 #include "update_engine/common/action.h"
 #include "update_engine/common/clock.h"
 #include "update_engine/common/constants.h"
@@ -739,6 +740,7 @@ void UpdateAttempterAndroid::ProcessingDone(const ActionProcessor* processor,
   metric_total_bytes_downloaded_.Flush(true);
   if (status_ == UpdateStatus::CLEANUP_PREVIOUS_UPDATE) {
     TerminateUpdateAndNotify(code);
+    StartRadioPartitionsCopy();
     return;
   }
 
@@ -775,6 +777,7 @@ void UpdateAttempterAndroid::ProcessingDone(const ActionProcessor* processor,
   }
 
   TerminateUpdateAndNotify(code);
+  StartRadioPartitionsCopy();
 }
 
 void UpdateAttempterAndroid::ProcessingStopped(
@@ -783,9 +786,10 @@ void UpdateAttempterAndroid::ProcessingStopped(
   if (IsOptionalPostinstall(action)) {
     LOG(INFO)
         << "Optional postinstall action cancelled internally by update-engine.";
-    return;
+  } else {
+    TerminateUpdateAndNotify(ErrorCode::kUserCanceled);
   }
-  TerminateUpdateAndNotify(ErrorCode::kUserCanceled);
+  StartRadioPartitionsCopy();
 }
 
 void UpdateAttempterAndroid::ActionCompleted(ActionProcessor* processor,
@@ -879,6 +883,7 @@ void UpdateAttempterAndroid::OnVerifyProgressUpdate(double progress) {
 
 void UpdateAttempterAndroid::ScheduleProcessingStart() {
   LOG(INFO) << "Scheduling an action processor start.";
+  StopRadioPartitionsCopy();
   processor_->set_delegate(this);
   brillo::MessageLoop::current()->PostTask(
       FROM_HERE,
@@ -1587,7 +1592,27 @@ void UpdateAttempterAndroid::ScheduleCleanupPreviousUpdate() {
   processor_->EnqueueAction(std::move(action));
   processor_->set_delegate(this);
   SetStatusAndNotify(UpdateStatus::CLEANUP_PREVIOUS_UPDATE);
+  StopRadioPartitionsCopy();
   processor_->StartProcessing();
+}
+
+void UpdateAttempterAndroid::StartRadioPartitionsCopy() {
+  if (radio_partitions_copy_processor_.IsRunning()) {
+    return;
+  }
+#ifdef _UE_SIDELOAD
+  LOG(INFO) << "Skip copying radio partitions in sideload.";
+#else
+  radio_partitions_copy_processor_.EnqueueAction(
+      std::make_unique<CopyRadioPartitionsAction>(prefs_, boot_control_));
+  radio_partitions_copy_processor_.StartProcessing();
+#endif
+}
+
+void UpdateAttempterAndroid::StopRadioPartitionsCopy() {
+  if (radio_partitions_copy_processor_.IsRunning()) {
+    radio_partitions_copy_processor_.StopProcessing();
+  }
 }
 
 bool ParsePayloadMetadata(Error* error,

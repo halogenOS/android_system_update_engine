@@ -410,6 +410,7 @@ cc_defaults {
     srcs: [
         "aosp/boot_control_android.cc",
         "aosp/cleanup_previous_update_action.cc",
+        "aosp/copy_radio_partitions_action.cc",
         "aosp/dynamic_partition_control_android.cc",
         "aosp/dynamic_partition_utils.cc",
     ],

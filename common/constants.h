@@ -95,6 +95,8 @@ static constexpr const auto& kPrefsLastFp = "last-fp";
 static constexpr const auto& kPrefsPostInstallSucceeded =
     "post-install-succeeded";
 static constexpr const auto& kPrefsPreviousVersion = "previous-version";
+static constexpr const auto& kPrefsRadioPartitionsCopiedBuildAndSlot =
+    "radio-partitions-copied-build-and-slot";
 static constexpr const auto& kPrefsResumedUpdateFailures =
     "resumed-update-failures";
 static constexpr const auto& kPrefsRollbackHappened = "rollback-happened";
