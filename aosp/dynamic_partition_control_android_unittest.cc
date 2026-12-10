@@ -170,6 +170,10 @@ class DynamicPartitionControlAndroidTest : public ::testing::Test {
     dynamicControl().target_supports_snapshot_ = enabled;
   }
 
+  void SetTargetDynamic(bool enabled) {
+    dynamicControl().is_target_dynamic_ = enabled;
+  }
+
   struct Listener : public ::testing::MatchResultListener {
     explicit Listener(std::ostream* os) : MatchResultListener(os) {}
   };
@@ -381,6 +385,7 @@ TEST_P(DynamicPartitionControlAndroidTestP, GetMountableDevicePath) {
 }
 
 TEST_P(DynamicPartitionControlAndroidTestP, GetMountableDevicePathVABC) {
+  SetTargetDynamic(true);
   ON_CALL(dynamicControl(), GetDynamicPartitionsFeatureFlag())
       .WillByDefault(Return(FeatureFlag(FeatureFlag::Value::LAUNCH)));
   ON_CALL(dynamicControl(), GetVirtualAbFeatureFlag())

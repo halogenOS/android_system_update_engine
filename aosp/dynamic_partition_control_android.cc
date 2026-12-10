@@ -1118,7 +1118,8 @@ DynamicPartitionControlAndroid::GetPartitionDevice(
   // target slot.
   const auto& partition_name_suffix =
       partition_name + SlotSuffixForSlotNumber(slot);
-  if (UpdateUsesSnapshotCompression() && slot != current_slot &&
+  if (slot != current_slot && is_target_dynamic_ &&
+      UpdateUsesSnapshotCompression() &&
       IsDynamicPartition(partition_name, slot)) {
     return {
         {.readonly_device_path = base::FilePath{std::string{VABC_DEVICE_DIR}}
