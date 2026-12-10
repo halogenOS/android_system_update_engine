@@ -49,6 +49,7 @@
 #include "update_engine/common/file_fetcher.h"
 #include "update_engine/common/metrics_reporter_interface.h"
 #include "update_engine/common/network_selector.h"
+#include "update_engine/common/platform_constants.h"
 #include "update_engine/common/utils.h"
 #include "update_engine/metrics_utils.h"
 #include "update_engine/payload_consumer/delta_performer.h"
@@ -322,7 +323,9 @@ bool UpdateAttempterAndroid::ApplyPayload(
   install_plan_.spl_downgrade =
       GetHeaderAsBool(headers[kPayloadPropertySplDowngrade], false);
 
-  if (!IsProductionBuild()) {
+  if constexpr (constants::kIsRecovery) {
+    install_plan_.disable_vabc = true;
+  } else if (!IsProductionBuild()) {
     install_plan_.disable_vabc =
         GetHeaderAsBool(headers[kPayloadDisableVABC], false);
   }
