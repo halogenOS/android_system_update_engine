@@ -39,6 +39,9 @@
 
 #include "update_engine/aosp/cleanup_previous_update_action.h"
 #include "update_engine/aosp/copy_radio_partitions_action.h"
+#ifndef _UE_SIDELOAD
+#include "update_engine/aosp/performance_profile_android.h"
+#endif
 #include "update_engine/common/action.h"
 #include "update_engine/common/clock.h"
 #include "update_engine/common/constants.h"
@@ -185,6 +188,9 @@ UpdateAttempterAndroid::UpdateAttempterAndroid(
 }
 
 UpdateAttempterAndroid::~UpdateAttempterAndroid() {
+#ifndef _UE_SIDELOAD
+  StopPerformanceProfile();
+#endif
   // Release ourselves as the ActionProcessor's delegate to prevent
   // re-scheduling the updates due to the processing stopped.
   processor_->set_delegate(nullptr);
@@ -477,6 +483,9 @@ bool UpdateAttempterAndroid::SuspendUpdate(Error* error) {
     return LogAndSetGenericError(
         error, __LINE__, __FILE__, "No ongoing update to suspend.");
   processor_->SuspendProcessing();
+#ifndef _UE_SIDELOAD
+  StopPerformanceProfile();
+#endif
   return true;
 }
 
@@ -485,6 +494,9 @@ bool UpdateAttempterAndroid::ResumeUpdate(Error* error) {
   if (!processor_->IsRunning())
     return LogAndSetGenericError(
         error, __LINE__, __FILE__, "No ongoing update to resume.");
+#ifndef _UE_SIDELOAD
+  StartPerformanceProfile();
+#endif
   processor_->ResumeProcessing();
   return true;
 }
@@ -785,6 +797,9 @@ void UpdateAttempterAndroid::ProcessingDone(const ActionProcessor* processor,
 
 void UpdateAttempterAndroid::ProcessingStopped(
     const ActionProcessor* processor) {
+#ifndef _UE_SIDELOAD
+  StopPerformanceProfile();
+#endif
   auto action = processor->current_action();
   if (IsOptionalPostinstall(action)) {
     LOG(INFO)
@@ -887,6 +902,9 @@ void UpdateAttempterAndroid::OnVerifyProgressUpdate(double progress) {
 void UpdateAttempterAndroid::ScheduleProcessingStart() {
   LOG(INFO) << "Scheduling an action processor start.";
   StopRadioPartitionsCopy();
+#ifndef _UE_SIDELOAD
+  StartPerformanceProfile();
+#endif
   processor_->set_delegate(this);
   brillo::MessageLoop::current()->PostTask(
       FROM_HERE,
@@ -895,6 +913,9 @@ void UpdateAttempterAndroid::ScheduleProcessingStart() {
 }
 
 void UpdateAttempterAndroid::TerminateUpdateAndNotify(ErrorCode error_code) {
+#ifndef _UE_SIDELOAD
+  StopPerformanceProfile();
+#endif
   if (status_ == UpdateStatus::IDLE) {
     LOG(ERROR) << "No ongoing update, but TerminatedUpdate() called.";
     return;
@@ -1813,5 +1834,37 @@ bool UpdateAttempterAndroid::IsProductionBuild() {
   }
   return false;
 }
+
+#ifndef _UE_SIDELOAD
+void UpdateAttempterAndroid::set_performance_profile(
+    std::unique_ptr<PerformanceProfileController> controller) {
+  performance_profile_ = std::move(controller);
+}
+
+void UpdateAttempterAndroid::StartPerformanceProfile() {
+  if (performance_profile_) {
+    performance_profile_->Start(
+        [this]() { return GetRunningPostinstallPid(); });
+  }
+}
+
+void UpdateAttempterAndroid::StopPerformanceProfile() {
+  if (performance_profile_) {
+    performance_profile_->Stop();
+  }
+}
+
+pid_t UpdateAttempterAndroid::GetRunningPostinstallPid() const {
+  if (!processor_->IsRunning()) {
+    return 0;
+  }
+  const AbstractAction* action = processor_->current_action();
+  if (action == nullptr ||
+      action->Type() != PostinstallRunnerAction::StaticType()) {
+    return 0;
+  }
+  return static_cast<const PostinstallRunnerAction*>(action)->current_command();
+}
+#endif
 
 }  // namespace chromeos_update_engine

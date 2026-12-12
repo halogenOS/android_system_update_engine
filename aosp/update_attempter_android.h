@@ -18,6 +18,7 @@
 #define UPDATE_ENGINE_AOSP_UPDATE_ATTEMPTER_ANDROID_H_
 
 #include <stdint.h>
+#include <sys/types.h>
 
 #include <chrono>
 #include <memory>
@@ -45,6 +46,10 @@
 #include "update_engine/payload_consumer/postinstall_runner_action.h"
 
 namespace chromeos_update_engine {
+
+#ifndef _UE_SIDELOAD
+class PerformanceProfileController;
+#endif
 
 enum class OTAResult {
   NOT_ATTEMPTED,
@@ -139,6 +144,11 @@ class UpdateAttempterAndroid final
       const std::string& update_certificates_path) {
     update_certificates_path_ = update_certificates_path;
   }
+
+#ifndef _UE_SIDELOAD
+  void set_performance_profile(
+      std::unique_ptr<PerformanceProfileController> controller);
+#endif
 
  private:
   friend class UpdateAttempterAndroidTest;
@@ -255,6 +265,12 @@ class UpdateAttempterAndroid final
 
   bool IsProductionBuild();
 
+#ifndef _UE_SIDELOAD
+  void StartPerformanceProfile();
+  void StopPerformanceProfile();
+  pid_t GetRunningPostinstallPid() const;
+#endif
+
   DaemonStateInterface* daemon_state_;
 
   // DaemonStateAndroid pointers.
@@ -306,6 +322,10 @@ class UpdateAttempterAndroid final
 
   metrics_utils::PersistedValue<int64_t> metric_bytes_downloaded_;
   metrics_utils::PersistedValue<int64_t> metric_total_bytes_downloaded_;
+
+#ifndef _UE_SIDELOAD
+  std::unique_ptr<PerformanceProfileController> performance_profile_;
+#endif
 
   DISALLOW_COPY_AND_ASSIGN(UpdateAttempterAndroid);
 };

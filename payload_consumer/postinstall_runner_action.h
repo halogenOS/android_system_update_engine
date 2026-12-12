@@ -60,6 +60,8 @@ class PostinstallRunnerAction : public InstallPlanAction {
 
   void set_delegate(DelegateInterface* delegate) { delegate_ = delegate; }
 
+  pid_t current_command() const { return current_command_; }
+
   // Debugging/logging
   static std::string StaticType() { return "PostinstallRunnerAction"; }
   std::string Type() const override { return StaticType(); }

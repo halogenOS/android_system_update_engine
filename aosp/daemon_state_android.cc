@@ -16,9 +16,12 @@
 
 #include "update_engine/aosp/daemon_state_android.h"
 
+#include <memory>
+
 #include <base/logging.h>
 
 #include "update_engine/aosp/apex_handler_interface.h"
+#include "update_engine/aosp/performance_profile_android.h"
 #include "update_engine/aosp/update_attempter_android.h"
 #include "update_engine/common/boot_control.h"
 #include "update_engine/common/boot_control_stub.h"
@@ -71,6 +74,8 @@ bool DaemonStateAndroid::Initialize() {
                                  boot_control_.get(),
                                  hardware_.get(),
                                  ApexHandlerInterface::CreateApexHandler()));
+  update_attempter_->set_performance_profile(
+      std::make_unique<PerformanceProfileController>());
 
   return true;
 }
