@@ -20,9 +20,11 @@
 #include <string>
 
 #include <base/logging.h>
+#include <base/time/time.h>
 #include <android-base/macros.h>
 #include <brillo/streams/stream.h>
 
+#include "update_engine/common/clock.h"
 #include "update_engine/common/http_fetcher.h"
 
 // This is a concrete implementation of HttpFetcher that reads files
@@ -76,6 +78,13 @@ class FileFetcher : public HttpFetcher {
   void set_max_retry_count(int max_retry_count) override {}
 
  private:
+  enum class TuningState {
+    kGrowing,
+    kSettled,
+  };
+
+  static constexpr size_t kInitialReadBufferSize = 16 * 1024;
+
   // Cleans up the fetcher, resetting its status to a newly constructed one.
   void CleanUp();
 
@@ -87,6 +96,10 @@ class FileFetcher : public HttpFetcher {
   // fails, calling OnReadDoneCallback() and OnReadErrorCallback() respectively.
   void OnReadDoneCallback(size_t bytes_read);
   void OnReadErrorCallback(const brillo::Error* error);
+
+  void ResetMeasurementWindow();
+  void ResetReadBufferTuning();
+  void RecordReadSample(size_t bytes_read, base::TimeDelta elapsed);
 
   // Whether the transfer was started and didn't finish yet.
   bool transfer_in_progress_{false};
@@ -111,6 +124,18 @@ class FileFetcher : public HttpFetcher {
 
   // The buffer used for reading from the stream.
   brillo::Blob buffer_;
+
+  Clock clock_;
+  size_t read_buffer_size_{kInitialReadBufferSize};
+  size_t best_buffer_size_{kInitialReadBufferSize};
+  double best_throughput_bps_{0.0};
+  TuningState tuning_state_{TuningState::kGrowing};
+  size_t last_requested_read_size_{0};
+  bool measure_current_read_{false};
+  base::Time chunk_started_at_;
+  uint64_t window_bytes_{0};
+  base::TimeDelta window_duration_;
+  size_t window_reads_{0};
 
   DISALLOW_COPY_AND_ASSIGN(FileFetcher);
 };
