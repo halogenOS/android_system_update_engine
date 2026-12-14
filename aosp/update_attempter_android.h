@@ -106,6 +106,7 @@ class UpdateAttempterAndroid final
                                    Error* error) override;
   bool resetShouldSwitchSlotOnReboot(Error* error) override;
   bool TriggerPostinstall(const std::string& partition, Error* error) override;
+  bool SkipOptionalPostinstall(Error* error) override;
 
   // ActionProcessorDelegate methods:
   void ProcessingDone(const ActionProcessor* processor,
@@ -264,6 +265,8 @@ class UpdateAttempterAndroid final
       CleanupSuccessfulUpdateCallbackInterface* callback);
 
   bool IsProductionBuild();
+
+  PostinstallRunnerAction* GetRunningPostinstallAction() const;
 
 #ifndef _UE_SIDELOAD
   void StartPerformanceProfile();

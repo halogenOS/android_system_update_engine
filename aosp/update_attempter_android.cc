@@ -1801,6 +1801,48 @@ bool UpdateAttempterAndroid::TriggerPostinstall(const std::string& partition,
   return true;
 }
 
+bool UpdateAttempterAndroid::SkipOptionalPostinstall(Error* error) {
+  LOG(INFO) << "SkipOptionalPostinstall()";
+  PostinstallRunnerAction* action = GetRunningPostinstallAction();
+  if (status_ != UpdateStatus::FINALIZING || action == nullptr) {
+    return LogAndSetGenericError(
+        error, __LINE__, __FILE__, "No ongoing postinstall step to skip.");
+  }
+  if (processor_->IsSuspended()) {
+    return LogAndSetGenericError(
+        error,
+        __LINE__,
+        __FILE__,
+        "Cannot skip optional postinstall while update is suspended.");
+  }
+  switch (action->SkipOptionalPostinstall()) {
+    case SkipPostinstallResult::kSkipped:
+    case SkipPostinstallResult::kAlreadySkipping:
+      return true;
+    case SkipPostinstallResult::kNotRunning:
+      return LogAndSetGenericError(
+          error, __LINE__, __FILE__, "No running postinstall command to skip.");
+    case SkipPostinstallResult::kSuspended:
+      return LogAndSetGenericError(
+          error,
+          __LINE__,
+          __FILE__,
+          "Cannot skip optional postinstall while suspended.");
+    case SkipPostinstallResult::kNotOptional:
+      return LogAndSetError(error,
+                            __LINE__,
+                            __FILE__,
+                            "Current postinstall step is not optional.",
+                            ErrorCode::kPostinstallRunnerError);
+    case SkipPostinstallResult::kKillFailed:
+      return LogAndSetError(error,
+                            __LINE__,
+                            __FILE__,
+                            "Failed to terminate optional postinstall command.",
+                            ErrorCode::kPostinstallRunnerError);
+  }
+}
+
 void UpdateAttempterAndroid::OnCleanupProgressUpdate(double progress) {
   for (auto&& callback : cleanup_previous_update_callbacks_) {
     callback->OnCleanupProgressUpdate(progress);
@@ -1835,6 +1877,19 @@ bool UpdateAttempterAndroid::IsProductionBuild() {
   return false;
 }
 
+PostinstallRunnerAction* UpdateAttempterAndroid::GetRunningPostinstallAction()
+    const {
+  if (!processor_->IsRunning()) {
+    return nullptr;
+  }
+  AbstractAction* action = processor_->current_action();
+  if (action == nullptr ||
+      action->Type() != PostinstallRunnerAction::StaticType()) {
+    return nullptr;
+  }
+  return static_cast<PostinstallRunnerAction*>(action);
+}
+
 #ifndef _UE_SIDELOAD
 void UpdateAttempterAndroid::set_performance_profile(
     std::unique_ptr<PerformanceProfileController> controller) {
@@ -1855,15 +1910,8 @@ void UpdateAttempterAndroid::StopPerformanceProfile() {
 }
 
 pid_t UpdateAttempterAndroid::GetRunningPostinstallPid() const {
-  if (!processor_->IsRunning()) {
-    return 0;
-  }
-  const AbstractAction* action = processor_->current_action();
-  if (action == nullptr ||
-      action->Type() != PostinstallRunnerAction::StaticType()) {
-    return 0;
-  }
-  return static_cast<const PostinstallRunnerAction*>(action)->current_command();
+  const PostinstallRunnerAction* action = GetRunningPostinstallAction();
+  return action != nullptr ? action->current_command() : 0;
 }
 #endif
 

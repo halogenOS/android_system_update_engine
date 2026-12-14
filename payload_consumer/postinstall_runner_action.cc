@@ -16,6 +16,7 @@
 
 #include "update_engine/payload_consumer/postinstall_runner_action.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -401,10 +402,15 @@ void PostinstallRunnerAction::Cleanup() {
 
 void PostinstallRunnerAction::CompletePartitionPostinstall(
     int return_code, const string& output) {
+  const bool was_skipped = skipping_current_command_;
+  skipping_current_command_ = false;
   current_command_ = 0;
   Cleanup();
 
-  if (return_code != 0) {
+  if (was_skipped) {
+    LOG(INFO) << "Optional postinstall skipped for partition "
+              << install_plan_.partitions[current_partition_].name;
+  } else if (return_code != 0) {
     LOG(ERROR) << "Postinst command failed with code: " << return_code;
     ErrorCode error_code = ErrorCode::kPostinstallRunnerError;
 
@@ -504,7 +510,46 @@ void PostinstallRunnerAction::ResumeAction() {
   }
 }
 
+SkipPostinstallResult PostinstallRunnerAction::SkipOptionalPostinstall() {
+  if (skipping_current_command_) {
+    return SkipPostinstallResult::kAlreadySkipping;
+  }
+  if (current_command_ == 0 ||
+      current_partition_ >= install_plan_.partitions.size()) {
+    return SkipPostinstallResult::kNotRunning;
+  }
+  if (is_current_command_suspended_) {
+    return SkipPostinstallResult::kSuspended;
+  }
+  const auto& current = install_plan_.partitions[current_partition_];
+  if (!current.postinstall_optional) {
+    return SkipPostinstallResult::kNotOptional;
+  }
+
+  LOG(INFO) << "Skipping optional post-install for partition " << current.name;
+  if (kill(-current_command_, SIGKILL) != 0 && errno != ESRCH) {
+    PLOG(ERROR) << "Failed to kill optional postinstall process group "
+                << current_command_;
+    return SkipPostinstallResult::kKillFailed;
+  }
+
+  skipping_current_command_ = true;
+  for (size_t i = current_partition_ + 1; i < install_plan_.partitions.size();
+       ++i) {
+    auto& partition = install_plan_.partitions[i];
+    if (partition.postinstall_optional && partition.run_postinstall) {
+      partition.run_postinstall = false;
+      total_weight_ -= partition_weight_[i];
+      partition_weight_[i] = 0;
+      LOG(INFO) << "Skipping remaining optional post-install for partition "
+                << partition.name;
+    }
+  }
+  return SkipPostinstallResult::kSkipped;
+}
+
 void PostinstallRunnerAction::TerminateProcessing() {
+  skipping_current_command_ = false;
   if (!current_command_)
     return;
   // Calling KillExec() will discard the callback we registered and therefore

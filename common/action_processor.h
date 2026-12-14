@@ -74,6 +74,8 @@ class ActionProcessor {
   // stopped.
   bool IsRunning() const;
 
+  bool IsSuspended() const { return suspended_; }
+
   // Adds another Action to the end of the queue.
   virtual void EnqueueAction(std::unique_ptr<AbstractAction> action);
 

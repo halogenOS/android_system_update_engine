@@ -37,6 +37,15 @@ namespace chromeos_update_engine {
 
 class BootControlInterface;
 
+enum class SkipPostinstallResult {
+  kSkipped,
+  kAlreadySkipping,
+  kNotRunning,
+  kSuspended,
+  kNotOptional,
+  kKillFailed,
+};
+
 class PostinstallRunnerAction : public InstallPlanAction {
  public:
   PostinstallRunnerAction(BootControlInterface* boot_control,
@@ -61,6 +70,8 @@ class PostinstallRunnerAction : public InstallPlanAction {
   void set_delegate(DelegateInterface* delegate) { delegate_ = delegate; }
 
   pid_t current_command() const { return current_command_; }
+
+  SkipPostinstallResult SkipOptionalPostinstall();
 
   // Debugging/logging
   static std::string StaticType() { return "PostinstallRunnerAction"; }
@@ -143,6 +154,8 @@ class PostinstallRunnerAction : public InstallPlanAction {
 
   // True if |current_command_| has been suspended by SuspendAction().
   bool is_current_command_suspended_{false};
+
+  bool skipping_current_command_{false};
 
   // The parent progress file descriptor used to watch for progress reports from
   // the postinstall program and the task watching for them.

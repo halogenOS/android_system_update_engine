@@ -265,4 +265,11 @@ Status BinderUpdateEngineAndroidService::triggerPostinstall(
   return Status::ok();
 }
 
+Status BinderUpdateEngineAndroidService::skipOptionalPostinstall() {
+  Error error;
+  if (!service_delegate_->SkipOptionalPostinstall(&error))
+    return ErrorPtrToStatus(error);
+  return Status::ok();
+}
+
 }  // namespace chromeos_update_engine
