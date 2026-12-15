@@ -215,12 +215,15 @@ bool SetBlockDeviceReadOnly(const std::string& device, bool read_only);
 // Synchronously mount or unmount a filesystem. Return true on success.
 // When mounting, it will attempt to mount the device as the passed filesystem
 // type |type|, with the passed |flags| options. If |type| is empty, "ext2",
-// "ext3", and "ext4" will be tried.
+// "ext3", "ext4", and "erofs" will all be tried. If |out_errno| is non-null, it
+// is set to 0 on success; on failure, it is set to EBUSY if any mount attempt
+// failed with EBUSY, or to the last failing mount() errno otherwise.
 bool MountFilesystem(const std::string& device,
                      const std::string& mountpoint,
                      unsigned long flags,  // NOLINT(runtime/int)
                      const std::string& type,
-                     const std::string& fs_mount_options);
+                     const std::string& fs_mount_options,
+                     int* out_errno = nullptr);
 bool UnmountFilesystem(const std::string& mountpoint);
 
 // Return whether the passed |mountpoint| path is a directory where a filesystem

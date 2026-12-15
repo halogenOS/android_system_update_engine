@@ -78,6 +78,12 @@ class PostinstallRunnerAction : public InstallPlanAction {
   std::string Type() const override { return StaticType(); }
 
  private:
+  enum class MountResult {
+    kMounted,
+    kBusy,
+    kFailed,
+  };
+
   friend class PostinstallRunnerActionTest;
   FRIEND_TEST(PostinstallRunnerActionTest, ProcessProgressLineTest);
 
@@ -86,8 +92,18 @@ class PostinstallRunnerAction : public InstallPlanAction {
   void EnsureUnmounted();
 
   void PerformPartitionPostinstall();
-  [[nodiscard]] bool MountPartition(
+  [[nodiscard]] MountResult MountPartition(
       const InstallPlan::Partition& partition) noexcept;
+  [[nodiscard]] bool MountPartitionOrRetry(
+      const InstallPlan::Partition& partition);
+  bool MaybeScheduleMountRetry(const InstallPlan::Partition& partition);
+  void ScheduleMountRetry();
+  void OnMountRetryTimer();
+  void CancelMountRetry();
+
+  void ScheduleSkipKillEscalation();
+  void EscalateSkipKill();
+  void CancelSkipKillEscalation();
 
   // Called whenever the |progress_fd_| has data available to read.
   void OnProgressFdReady();
@@ -156,6 +172,14 @@ class PostinstallRunnerAction : public InstallPlanAction {
   bool is_current_command_suspended_{false};
 
   bool skipping_current_command_{false};
+  bool skipped_any_optional_postinstall_{false};
+  brillo::MessageLoop::TaskId skip_kill_task_id_{
+      brillo::MessageLoop::kTaskIdNull};
+
+  brillo::MessageLoop::TaskId mount_retry_task_id_{
+      brillo::MessageLoop::kTaskIdNull};
+  int mount_retry_count_{0};
+  bool is_mount_retry_suspended_{false};
 
   // The parent progress file descriptor used to watch for progress reports from
   // the postinstall program and the task watching for them.

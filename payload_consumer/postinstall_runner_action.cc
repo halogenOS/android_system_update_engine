@@ -28,10 +28,13 @@
 #include <fstream>
 #include <string>
 
+#include <base/bind.h>
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
+#include <base/location.h>
 #include <base/logging.h>
 #include <base/strings/string_split.h>
+#include <base/time/time.h>
 
 #include "update_engine/common/action_processor.h"
 #include "update_engine/common/boot_control_interface.h"
@@ -47,6 +50,11 @@ namespace {
 // but must be kept in sync with the "bin/postinst_progress" defined in the
 // sample_images.sh file.
 const int kPostinstallStatusFd = 3;
+
+constexpr base::TimeDelta kSkipGracePeriod = base::TimeDelta::FromSeconds(15);
+constexpr base::TimeDelta kMountRetryInterval =
+    base::TimeDelta::FromMilliseconds(250);
+constexpr int kMaxMountRetries = 60;
 
 static constexpr bool Contains(std::string_view haystack,
                                std::string_view needle) {
@@ -155,13 +163,20 @@ void PostinstallRunnerAction::PerformAction() {
     partition_weight_[i] = partition.run_postinstall;
     total_weight_ += partition_weight_[i];
   }
+  CancelSkipKillEscalation();
+  CancelMountRetry();
+  skipping_current_command_ = false;
+  skipped_any_optional_postinstall_ = false;
+  mount_retry_count_ = 0;
+  is_mount_retry_suspended_ = false;
+
   accumulated_weight_ = 0;
   ReportProgress(0);
 
   PerformPartitionPostinstall();
 }
 
-bool PostinstallRunnerAction::MountPartition(
+PostinstallRunnerAction::MountResult PostinstallRunnerAction::MountPartition(
     const InstallPlan::Partition& partition) noexcept {
   // Perform post-install for the current_partition_ partition. At this point we
   // need to call CompletePartitionPostinstall to complete the operation and
@@ -170,13 +185,13 @@ bool PostinstallRunnerAction::MountPartition(
   if (!utils::FileExists(mountable_device.c_str())) {
     LOG(ERROR) << "Mountable device " << mountable_device << " for partition "
                << partition.name << " does not exist";
-    return false;
+    return MountResult::kFailed;
   }
 
   if (!utils::FileExists(fs_mount_dir_.c_str())) {
     LOG(ERROR) << "Mount point " << fs_mount_dir_
                << " does not exist, mount call will fail";
-    return false;
+    return MountResult::kFailed;
   }
   // Double check that the fs_mount_dir is not busy with a previous mounted
   // filesystem from a previous crashed postinstall step.
@@ -189,19 +204,109 @@ bool PostinstallRunnerAction::MountPartition(
 
   // Mark the block device as read-only before mounting for post-install.
   if (!utils::SetBlockDeviceReadOnly(mountable_device, true)) {
-    return false;
+    return MountResult::kFailed;
   }
 #endif  // __ANDROID__
 
+  int mount_errno = 0;
   if (!utils::MountFilesystem(
           mountable_device,
           fs_mount_dir_,
           MS_RDONLY,
           partition.filesystem_type,
-          hardware_->GetPartitionMountOptions(partition.name))) {
+          hardware_->GetPartitionMountOptions(partition.name),
+          &mount_errno)) {
+    return mount_errno == EBUSY ? MountResult::kBusy : MountResult::kFailed;
+  }
+  return MountResult::kMounted;
+}
+
+bool PostinstallRunnerAction::MountPartitionOrRetry(
+    const InstallPlan::Partition& partition) {
+  switch (MountPartition(partition)) {
+    case MountResult::kMounted:
+      mount_retry_count_ = 0;
+      return true;
+    case MountResult::kBusy:
+      if (MaybeScheduleMountRetry(partition)) {
+        return false;
+      }
+      CompletePostinstall(ErrorCode::kPostInstallMountError);
+      return false;
+    case MountResult::kFailed:
+      CompletePostinstall(ErrorCode::kPostInstallMountError);
+      return false;
+  }
+}
+
+bool PostinstallRunnerAction::MaybeScheduleMountRetry(
+    const InstallPlan::Partition& partition) {
+  if (!skipped_any_optional_postinstall_ ||
+      mount_retry_count_ >= kMaxMountRetries) {
     return false;
   }
+  mount_retry_count_++;
+  LOG(WARNING) << "Partition " << partition.name
+               << " is busy (EBUSY) after skipping optional postinstall; "
+                  "retrying mount ("
+               << mount_retry_count_ << "/" << kMaxMountRetries << ")";
+  ScheduleMountRetry();
   return true;
+}
+
+void PostinstallRunnerAction::ScheduleMountRetry() {
+  CancelMountRetry();
+  mount_retry_task_id_ = brillo::MessageLoop::current()->PostDelayedTask(
+      FROM_HERE,
+      base::Bind(&PostinstallRunnerAction::OnMountRetryTimer,
+                 base::Unretained(this)),
+      kMountRetryInterval);
+}
+
+void PostinstallRunnerAction::OnMountRetryTimer() {
+  mount_retry_task_id_ = brillo::MessageLoop::kTaskIdNull;
+  PerformPartitionPostinstall();
+}
+
+void PostinstallRunnerAction::CancelMountRetry() {
+  if (mount_retry_task_id_ != brillo::MessageLoop::kTaskIdNull) {
+    if (brillo::MessageLoop::current() != nullptr) {
+      brillo::MessageLoop::current()->CancelTask(mount_retry_task_id_);
+    }
+    mount_retry_task_id_ = brillo::MessageLoop::kTaskIdNull;
+  }
+}
+
+void PostinstallRunnerAction::ScheduleSkipKillEscalation() {
+  CancelSkipKillEscalation();
+  skip_kill_task_id_ = brillo::MessageLoop::current()->PostDelayedTask(
+      FROM_HERE,
+      base::Bind(&PostinstallRunnerAction::EscalateSkipKill,
+                 base::Unretained(this)),
+      kSkipGracePeriod);
+}
+
+void PostinstallRunnerAction::EscalateSkipKill() {
+  skip_kill_task_id_ = brillo::MessageLoop::kTaskIdNull;
+  if (!skipping_current_command_ || current_command_ == 0 ||
+      is_current_command_suspended_) {
+    return;
+  }
+  LOG(WARNING) << "Optional postinstall process group " << current_command_
+               << " did not exit after SIGTERM; sending SIGKILL";
+  if (kill(-current_command_, SIGKILL) != 0 && errno != ESRCH) {
+    PLOG(ERROR) << "Failed to kill optional postinstall process group "
+                << current_command_;
+  }
+}
+
+void PostinstallRunnerAction::CancelSkipKillEscalation() {
+  if (skip_kill_task_id_ != brillo::MessageLoop::kTaskIdNull) {
+    if (brillo::MessageLoop::current() != nullptr) {
+      brillo::MessageLoop::current()->CancelTask(skip_kill_task_id_);
+    }
+    skip_kill_task_id_ = brillo::MessageLoop::kTaskIdNull;
+  }
 }
 
 void PostinstallRunnerAction::PerformPartitionPostinstall() {
@@ -227,8 +332,8 @@ void PostinstallRunnerAction::PerformPartitionPostinstall() {
     const auto& partition = install_plan_.partitions[current_partition_];
     if (!partition.postinstall_path.empty()) {
       const auto mountable_device = partition.readonly_target_path;
-      if (!MountPartition(partition)) {
-        return CompletePostinstall(ErrorCode::kPostInstallMountError);
+      if (!MountPartitionOrRetry(partition)) {
+        return;
       }
       LogBuildInfoForPartition(fs_mount_dir_);
       if (!utils::UnmountFilesystem(fs_mount_dir_)) {
@@ -236,6 +341,7 @@ void PostinstallRunnerAction::PerformPartitionPostinstall() {
             1, "Error unmounting the device " + mountable_device);
       }
     }
+    mount_retry_count_ = 0;
     current_partition_++;
   }
   if (current_partition_ == install_plan_.partitions.size())
@@ -249,8 +355,7 @@ void PostinstallRunnerAction::PerformPartitionPostinstall() {
   // need to call CompletePartitionPostinstall to complete the operation and
   // cleanup.
 
-  if (!MountPartition(partition)) {
-    CompletePostinstall(ErrorCode::kPostInstallMountError);
+  if (!MountPartitionOrRetry(partition)) {
     return;
   }
   LogBuildInfoForPartition(fs_mount_dir_);
@@ -402,9 +507,11 @@ void PostinstallRunnerAction::Cleanup() {
 
 void PostinstallRunnerAction::CompletePartitionPostinstall(
     int return_code, const string& output) {
+  CancelSkipKillEscalation();
   const bool was_skipped = skipping_current_command_;
   skipping_current_command_ = false;
   current_command_ = 0;
+  mount_retry_count_ = 0;
   Cleanup();
 
   if (was_skipped) {
@@ -444,6 +551,8 @@ void PostinstallRunnerAction::CompletePartitionPostinstall(
 }
 
 PostinstallRunnerAction::~PostinstallRunnerAction() {
+  CancelSkipKillEscalation();
+  CancelMountRetry();
   if (!install_plan_.partitions.empty()) {
     auto dynamic_control = boot_control_->GetDynamicPartitionControl();
     CHECK(dynamic_control);
@@ -453,6 +562,9 @@ PostinstallRunnerAction::~PostinstallRunnerAction() {
 }
 
 void PostinstallRunnerAction::CompletePostinstall(ErrorCode error_code) {
+  CancelSkipKillEscalation();
+  CancelMountRetry();
+  is_mount_retry_suspended_ = false;
   // We only attempt to mark the new slot as active if all the postinstall
   // steps succeeded.
   DEFER {
@@ -491,27 +603,43 @@ void PostinstallRunnerAction::CompletePostinstall(ErrorCode error_code) {
 }
 
 void PostinstallRunnerAction::SuspendAction() {
+  if (mount_retry_task_id_ != brillo::MessageLoop::kTaskIdNull) {
+    CancelMountRetry();
+    is_mount_retry_suspended_ = true;
+  }
   if (!current_command_)
     return;
   if (kill(current_command_, SIGSTOP) != 0) {
     PLOG(ERROR) << "Couldn't pause child process " << current_command_;
   } else {
     is_current_command_suspended_ = true;
+    CancelSkipKillEscalation();
   }
 }
 
 void PostinstallRunnerAction::ResumeAction() {
+  if (is_mount_retry_suspended_) {
+    is_mount_retry_suspended_ = false;
+    ScheduleMountRetry();
+  }
   if (!current_command_)
     return;
   if (kill(current_command_, SIGCONT) != 0) {
     PLOG(ERROR) << "Couldn't resume child process " << current_command_;
   } else {
     is_current_command_suspended_ = false;
+    if (skipping_current_command_ &&
+        skip_kill_task_id_ == brillo::MessageLoop::kTaskIdNull) {
+      ScheduleSkipKillEscalation();
+    }
   }
 }
 
 SkipPostinstallResult PostinstallRunnerAction::SkipOptionalPostinstall() {
-  if (skipping_current_command_) {
+  if (skipping_current_command_ ||
+      (skipped_any_optional_postinstall_ &&
+       (mount_retry_task_id_ != brillo::MessageLoop::kTaskIdNull ||
+        is_mount_retry_suspended_))) {
     return SkipPostinstallResult::kAlreadySkipping;
   }
   if (current_command_ == 0 ||
@@ -527,13 +655,18 @@ SkipPostinstallResult PostinstallRunnerAction::SkipOptionalPostinstall() {
   }
 
   LOG(INFO) << "Skipping optional post-install for partition " << current.name;
-  if (kill(-current_command_, SIGKILL) != 0 && errno != ESRCH) {
-    PLOG(ERROR) << "Failed to kill optional postinstall process group "
+  const int kill_rc = kill(-current_command_, SIGTERM);
+  if (kill_rc != 0 && errno != ESRCH) {
+    PLOG(ERROR) << "Failed to terminate optional postinstall process group "
                 << current_command_;
     return SkipPostinstallResult::kKillFailed;
   }
 
   skipping_current_command_ = true;
+  skipped_any_optional_postinstall_ = true;
+  if (kill_rc == 0) {
+    ScheduleSkipKillEscalation();
+  }
   for (size_t i = current_partition_ + 1; i < install_plan_.partitions.size();
        ++i) {
     auto& partition = install_plan_.partitions[i];
@@ -549,7 +682,12 @@ SkipPostinstallResult PostinstallRunnerAction::SkipOptionalPostinstall() {
 }
 
 void PostinstallRunnerAction::TerminateProcessing() {
+  CancelSkipKillEscalation();
+  CancelMountRetry();
   skipping_current_command_ = false;
+  skipped_any_optional_postinstall_ = false;
+  mount_retry_count_ = 0;
+  is_mount_retry_suspended_ = false;
   if (!current_command_)
     return;
   // Calling KillExec() will discard the callback we registered and therefore

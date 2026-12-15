@@ -707,13 +707,19 @@ bool MountFilesystem(const string& device,
                      const string& mountpoint,
                      unsigned long mountflags,  // NOLINT(runtime/int)
                      const string& type,
-                     const string& fs_mount_options) {
+                     const string& fs_mount_options,
+                     int* out_errno) {
+  if (out_errno != nullptr) {
+    *out_errno = 0;
+  }
   vector<const char*> fstypes;
   if (type.empty()) {
     fstypes = {"ext2", "ext3", "ext4", "erofs"};
   } else {
     fstypes = {type.c_str()};
   }
+  bool saw_busy = false;
+  int last_errno = 0;
   for (const char* fstype : fstypes) {
     int rc = mount(device.c_str(),
                    mountpoint.c_str(),
@@ -723,8 +729,15 @@ bool MountFilesystem(const string& device,
     if (rc == 0)
       return true;
 
+    last_errno = errno;
+    if (last_errno == EBUSY) {
+      saw_busy = true;
+    }
     PLOG(WARNING) << "Unable to mount destination device " << device << " on "
                   << mountpoint << " as " << fstype;
+  }
+  if (out_errno != nullptr) {
+    *out_errno = saw_busy ? EBUSY : last_errno;
   }
   if (!type.empty()) {
     LOG(ERROR) << "Unable to mount " << device << " with any supported type";

@@ -16,6 +16,7 @@
 
 #include "update_engine/payload_consumer/postinstall_runner_action.h"
 
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -23,10 +24,12 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 #include "common/dynamic_partition_control_interface.h"
 
 #include <base/bind.h>
 #include <base/files/file_util.h>
+#include <base/files/scoped_temp_dir.h>
 #if BASE_VER < 780000  // Android
 #include <base/message_loop/message_loop.h>
 #endif  // BASE_VER < 780000
@@ -42,6 +45,7 @@
 #include "update_engine/common/constants.h"
 #include "update_engine/common/fake_boot_control.h"
 #include "update_engine/common/fake_hardware.h"
+#include "update_engine/common/mock_action_processor.h"
 #include "update_engine/common/subprocess.h"
 #include "update_engine/common/test_utils.h"
 #include "update_engine/common/utils.h"
@@ -126,6 +130,20 @@ class PostinstallRunnerActionTest : public ::testing::Test {
                             bool save_rollback_data);
 
   void RunPostinstallActionWithInstallPlan(const InstallPlan& install_plan);
+
+  void SetupOptionalPartitions(PostinstallRunnerAction* action,
+                               MockActionProcessor* processor);
+  pid_t LaunchShellForAction(PostinstallRunnerAction* action,
+                             const std::vector<string>& args);
+  void WaitForFileAndRun(const base::FilePath& path,
+                         int attempts_left,
+                         PostinstallRunnerAction* action,
+                         base::Closure on_ready);
+  void RunCooperativeSigtermSkipTest();
+  void RunSigkillEscalationSkipTest();
+  void RunSkipSuspendResumeTest();
+  void RunMountBusyRetryPolicyTest();
+  void RunSkipIdempotentDuringMountRetryTest();
 
  public:
   void ResumeRunningAction() {
@@ -452,6 +470,321 @@ TEST_F(PostinstallRunnerActionTest, RunAsRootProgressUpdatesTest) {
   setup_action_delegate_ = &mock_delegate_;
   RunPostinstallAction(loop.dev(), "bin/postinst_progress", false, false);
   EXPECT_EQ(ErrorCode::kSuccess, processor_delegate_.code_);
+}
+
+void PostinstallRunnerActionTest::SetupOptionalPartitions(
+    PostinstallRunnerAction* action, MockActionProcessor* processor) {
+  action->SetProcessor(processor);
+  InstallPlan::Partition part0;
+  part0.name = "system";
+  part0.run_postinstall = true;
+  part0.postinstall_optional = true;
+  part0.postinstall_path = "bin/opt0";
+
+  InstallPlan::Partition part1;
+  part1.name = "vendor";
+  part1.run_postinstall = true;
+  part1.postinstall_optional = true;
+  part1.postinstall_path = "";
+
+  action->install_plan_.partitions = {part0, part1};
+  action->install_plan_.download_url = "http://127.0.0.1:8080/update";
+  action->install_plan_.switch_slot_on_reboot = false;
+  action->partition_weight_ = {1, 1};
+  action->total_weight_ = 2;
+  action->accumulated_weight_ = 0;
+  action->current_partition_ = 0;
+}
+
+pid_t PostinstallRunnerActionTest::LaunchShellForAction(
+    PostinstallRunnerAction* action, const std::vector<string>& args) {
+#ifdef __ANDROID__
+  const string shell = "/system/bin/sh";
+#else
+  const string shell = "/bin/sh";
+#endif
+  std::vector<string> cmd = {shell};
+  cmd.insert(cmd.end(), args.begin(), args.end());
+  pid_t pid = Subprocess::Get().Exec(
+      cmd,
+      base::Bind(&PostinstallRunnerAction::CompletePartitionPostinstall,
+                 base::Unretained(action)));
+  action->current_command_ = pid;
+  return pid;
+}
+
+void PostinstallRunnerActionTest::WaitForFileAndRun(
+    const base::FilePath& path,
+    int attempts_left,
+    PostinstallRunnerAction* action,
+    base::Closure on_ready) {
+  if (base::PathExists(path)) {
+    on_ready.Run();
+    return;
+  }
+  if (attempts_left <= 0) {
+    ADD_FAILURE() << "Timed out waiting for " << path.value();
+    if (action != nullptr) {
+      action->TerminateProcessing();
+    }
+    loop_.BreakLoop();
+    return;
+  }
+  loop_.PostDelayedTask(
+      FROM_HERE,
+      base::Bind(&PostinstallRunnerActionTest::WaitForFileAndRun,
+                 base::Unretained(this),
+                 path,
+                 attempts_left - 1,
+                 base::Unretained(action),
+                 on_ready),
+      base::TimeDelta::FromMilliseconds(10));
+}
+
+void PostinstallRunnerActionTest::RunCooperativeSigtermSkipTest() {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath ready_path = temp_dir.GetPath().Append("ready");
+  base::FilePath marker_path = temp_dir.GetPath().Append("marker");
+
+  MockActionProcessor mock_processor;
+  PostinstallRunnerAction action(&fake_boot_control_, &fake_hardware_);
+  SetupOptionalPartitions(&action, &mock_processor);
+
+  EXPECT_CALL(mock_processor,
+              ActionComplete(&action, ErrorCode::kUpdatedButNotActive))
+      .WillOnce(testing::InvokeWithoutArgs(
+          [this]() { loop_.BreakLoop(); }));
+
+  pid_t pid = LaunchShellForAction(
+      &action,
+      {"-c",
+       "trap 'echo caught > \"$1\"; exit 0' TERM; "
+       "touch \"$2\"; "
+       "sleep 60 & wait $!",
+       "sh",
+       marker_path.value(),
+       ready_path.value()});
+  ASSERT_GT(pid, 0);
+
+  WaitForFileAndRun(
+      ready_path,
+      1000,
+      &action,
+      base::Bind(
+          [](PostinstallRunnerAction* act) {
+            EXPECT_EQ(SkipPostinstallResult::kSkipped,
+                      act->SkipOptionalPostinstall());
+            EXPECT_TRUE(act->skipping_current_command_);
+            EXPECT_TRUE(act->skipped_any_optional_postinstall_);
+            EXPECT_NE(MessageLoop::kTaskIdNull, act->skip_kill_task_id_);
+            EXPECT_FALSE(act->install_plan_.partitions[1].run_postinstall);
+            EXPECT_EQ(SkipPostinstallResult::kAlreadySkipping,
+                      act->SkipOptionalPostinstall());
+          },
+          base::Unretained(&action)));
+
+  loop_.Run();
+
+  EXPECT_EQ(0, action.current_command_);
+  EXPECT_EQ(MessageLoop::kTaskIdNull, action.skip_kill_task_id_);
+  string marker_content;
+  ASSERT_TRUE(base::ReadFileToString(marker_path, &marker_content));
+  EXPECT_NE(string::npos, marker_content.find("caught"));
+}
+
+void PostinstallRunnerActionTest::RunSigkillEscalationSkipTest() {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath ready_path = temp_dir.GetPath().Append("ready");
+
+  MockActionProcessor mock_processor;
+  PostinstallRunnerAction action(&fake_boot_control_, &fake_hardware_);
+  SetupOptionalPartitions(&action, &mock_processor);
+
+  EXPECT_CALL(mock_processor,
+              ActionComplete(&action, ErrorCode::kUpdatedButNotActive))
+      .WillOnce(testing::InvokeWithoutArgs(
+          [this]() { loop_.BreakLoop(); }));
+
+  pid_t pid = LaunchShellForAction(
+      &action,
+      {"-c",
+       "trap '' TERM; touch \"$1\"; while true; do sleep 1; done",
+       "sh",
+       ready_path.value()});
+  ASSERT_GT(pid, 0);
+
+  WaitForFileAndRun(
+      ready_path,
+      1000,
+      &action,
+      base::Bind(
+          [](PostinstallRunnerActionTest* self, PostinstallRunnerAction* act) {
+            EXPECT_EQ(SkipPostinstallResult::kSkipped,
+                      act->SkipOptionalPostinstall());
+            EXPECT_NE(MessageLoop::kTaskIdNull, act->skip_kill_task_id_);
+            self->loop_.PostDelayedTask(
+                FROM_HERE,
+                base::Bind(
+                    [](PostinstallRunnerAction* inner_act) {
+                      ASSERT_GT(inner_act->current_command_, 0);
+                      EXPECT_EQ(0, kill(inner_act->current_command_, 0));
+                      inner_act->CancelSkipKillEscalation();
+                      inner_act->EscalateSkipKill();
+                    },
+                    base::Unretained(act)),
+                base::TimeDelta::FromMilliseconds(50));
+          },
+          base::Unretained(this),
+          base::Unretained(&action)));
+
+  loop_.Run();
+
+  EXPECT_EQ(0, action.current_command_);
+  EXPECT_EQ(MessageLoop::kTaskIdNull, action.skip_kill_task_id_);
+}
+
+void PostinstallRunnerActionTest::RunSkipSuspendResumeTest() {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath ready_path = temp_dir.GetPath().Append("ready");
+
+  MockActionProcessor mock_processor;
+  PostinstallRunnerAction action(&fake_boot_control_, &fake_hardware_);
+  SetupOptionalPartitions(&action, &mock_processor);
+
+  pid_t pid = LaunchShellForAction(
+      &action,
+      {"-c",
+       "trap '' TERM; touch \"$1\"; while true; do sleep 1; done",
+       "sh",
+       ready_path.value()});
+  ASSERT_GT(pid, 0);
+
+  WaitForFileAndRun(
+      ready_path,
+      1000,
+      &action,
+      base::Bind(
+          [](PostinstallRunnerActionTest* self, PostinstallRunnerAction* act) {
+            EXPECT_EQ(SkipPostinstallResult::kSkipped,
+                      act->SkipOptionalPostinstall());
+            EXPECT_NE(MessageLoop::kTaskIdNull, act->skip_kill_task_id_);
+
+            act->SuspendAction();
+            EXPECT_TRUE(act->is_current_command_suspended_);
+            EXPECT_EQ(MessageLoop::kTaskIdNull, act->skip_kill_task_id_);
+
+            act->ResumeAction();
+            EXPECT_FALSE(act->is_current_command_suspended_);
+            EXPECT_NE(MessageLoop::kTaskIdNull, act->skip_kill_task_id_);
+
+            act->TerminateProcessing();
+            EXPECT_EQ(0, act->current_command_);
+            EXPECT_EQ(MessageLoop::kTaskIdNull, act->skip_kill_task_id_);
+            EXPECT_FALSE(act->skipping_current_command_);
+            EXPECT_FALSE(act->skipped_any_optional_postinstall_);
+            self->loop_.BreakLoop();
+          },
+          base::Unretained(this),
+          base::Unretained(&action)));
+
+  loop_.Run();
+}
+
+void PostinstallRunnerActionTest::RunMountBusyRetryPolicyTest() {
+  PostinstallRunnerAction action(&fake_boot_control_, &fake_hardware_);
+  InstallPlan::Partition partition;
+  partition.name = "vendor";
+
+  EXPECT_FALSE(action.MaybeScheduleMountRetry(partition));
+  EXPECT_EQ(MessageLoop::kTaskIdNull, action.mount_retry_task_id_);
+  EXPECT_EQ(0, action.mount_retry_count_);
+
+  action.skipped_any_optional_postinstall_ = true;
+  EXPECT_TRUE(action.MaybeScheduleMountRetry(partition));
+  EXPECT_EQ(1, action.mount_retry_count_);
+  EXPECT_NE(MessageLoop::kTaskIdNull, action.mount_retry_task_id_);
+
+  action.SuspendAction();
+  EXPECT_TRUE(action.is_mount_retry_suspended_);
+  EXPECT_EQ(MessageLoop::kTaskIdNull, action.mount_retry_task_id_);
+  EXPECT_EQ(1, action.mount_retry_count_);
+
+  action.ResumeAction();
+  EXPECT_FALSE(action.is_mount_retry_suspended_);
+  EXPECT_NE(MessageLoop::kTaskIdNull, action.mount_retry_task_id_);
+  EXPECT_EQ(1, action.mount_retry_count_);
+
+  int extra_retries = 0;
+  while (action.MaybeScheduleMountRetry(partition)) {
+    extra_retries++;
+  }
+  EXPECT_EQ(59, extra_retries);
+  EXPECT_EQ(60, action.mount_retry_count_);
+
+  action.TerminateProcessing();
+  EXPECT_EQ(MessageLoop::kTaskIdNull, action.mount_retry_task_id_);
+  EXPECT_EQ(0, action.mount_retry_count_);
+  EXPECT_FALSE(action.is_mount_retry_suspended_);
+  EXPECT_FALSE(action.skipped_any_optional_postinstall_);
+}
+
+void PostinstallRunnerActionTest::RunSkipIdempotentDuringMountRetryTest() {
+  PostinstallRunnerAction action(&fake_boot_control_, &fake_hardware_);
+  InstallPlan::Partition partition;
+  partition.name = "vendor";
+
+  EXPECT_EQ(SkipPostinstallResult::kNotRunning,
+            action.SkipOptionalPostinstall());
+
+  action.skipped_any_optional_postinstall_ = true;
+  ASSERT_TRUE(action.MaybeScheduleMountRetry(partition));
+  EXPECT_EQ(SkipPostinstallResult::kAlreadySkipping,
+            action.SkipOptionalPostinstall());
+
+  action.SuspendAction();
+  ASSERT_TRUE(action.is_mount_retry_suspended_);
+  EXPECT_EQ(SkipPostinstallResult::kAlreadySkipping,
+            action.SkipOptionalPostinstall());
+
+  action.ResumeAction();
+  ASSERT_FALSE(action.is_mount_retry_suspended_);
+  ASSERT_NE(MessageLoop::kTaskIdNull, action.mount_retry_task_id_);
+  EXPECT_EQ(SkipPostinstallResult::kAlreadySkipping,
+            action.SkipOptionalPostinstall());
+
+  action.CancelMountRetry();
+  EXPECT_EQ(SkipPostinstallResult::kNotRunning,
+            action.SkipOptionalPostinstall());
+
+  action.TerminateProcessing();
+  EXPECT_EQ(SkipPostinstallResult::kNotRunning,
+            action.SkipOptionalPostinstall());
+}
+
+TEST_F(PostinstallRunnerActionTest,
+       SkipOptionalPostinstallCooperativeSigtermTest) {
+  RunCooperativeSigtermSkipTest();
+}
+
+TEST_F(PostinstallRunnerActionTest,
+       SkipOptionalPostinstallSigkillEscalationTest) {
+  RunSigkillEscalationSkipTest();
+}
+
+TEST_F(PostinstallRunnerActionTest, SkipOptionalPostinstallSuspendResumeTest) {
+  RunSkipSuspendResumeTest();
+}
+
+TEST_F(PostinstallRunnerActionTest, MountBusyRetryPolicyAndSuspendResumeTest) {
+  RunMountBusyRetryPolicyTest();
+}
+
+TEST_F(PostinstallRunnerActionTest,
+       SkipOptionalPostinstallIdempotentDuringMountRetryTest) {
+  RunSkipIdempotentDuringMountRetryTest();
 }
 
 }  // namespace chromeos_update_engine

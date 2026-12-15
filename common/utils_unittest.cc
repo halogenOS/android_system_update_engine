@@ -406,6 +406,26 @@ TEST(UtilsTest, RunAsRootUnmountFilesystemBusyFailureTest) {
   EXPECT_FALSE(utils::UnmountFilesystem(mnt_dir.GetPath().value()));
 }
 
+TEST(UtilsTest, MountFilesystemOutErrnoFailureTest) {
+  int mount_errno = 0;
+  EXPECT_FALSE(utils::MountFilesystem("/path/to/non-existing-device",
+                                      "/path/to/non-existing-mountpoint",
+                                      MS_RDONLY,
+                                      "ext4",
+                                      "",
+                                      &mount_errno));
+  EXPECT_GT(mount_errno, 0);
+
+  mount_errno = 0;
+  EXPECT_FALSE(utils::MountFilesystem("/path/to/non-existing-device",
+                                      "/path/to/non-existing-mountpoint",
+                                      MS_RDONLY,
+                                      "",
+                                      "",
+                                      &mount_errno));
+  EXPECT_GT(mount_errno, 0);
+}
+
 TEST(UtilsTest, IsMountpointTest) {
   EXPECT_TRUE(utils::IsMountpoint("/"));
   EXPECT_FALSE(utils::IsMountpoint("/path/to/nowhere"));
